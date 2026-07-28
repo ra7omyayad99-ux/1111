@@ -1,0 +1,132 @@
+export interface EmailValidationResult {
+  isValid: boolean;
+  error?: string;
+  cleanEmail: string;
+  domain?: string;
+}
+
+const DISPOSABLE_DOMAINS = new Set([
+  'mailinator.com',
+  'tempmail.com',
+  '10minutemail.com',
+  'guerrillamail.com',
+  'trashmail.com',
+  'dispostable.com',
+  'yopmail.com',
+  'sharklasers.com',
+  'getnada.com',
+  'crazymailing.com',
+  'temp-mail.org',
+  'throwawaymail.com',
+  'fakeinbox.com',
+  'generator.email'
+]);
+
+const INVALID_TLDS = new Set([
+  'local',
+  'test',
+  'invalid',
+  'localhost',
+  'example',
+  'internal'
+]);
+
+export function validateEmailAddress(rawEmail: string): EmailValidationResult {
+  if (!rawEmail) {
+    return { isValid: false, error: 'البريد الإلكتروني مطلوب', cleanEmail: '' };
+  }
+
+  const cleanEmail = rawEmail.trim().toLowerCase();
+
+  // Basic regex format check
+  const emailRegex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+  if (!emailRegex.test(cleanEmail)) {
+    return {
+      isValid: false,
+      error: 'صيغة البريد الإلكتروني غير صحيحة (مثال: student@uobaghdad.edu.iq أو name@gmail.com)',
+      cleanEmail
+    };
+  }
+
+  const parts = cleanEmail.split('@');
+  if (parts.length !== 2) {
+    return {
+      isValid: false,
+      error: 'البريد الإلكتروني يجب أن يتضمن رمز @ واحد فقط',
+      cleanEmail
+    };
+  }
+
+  const [localPart, domainPart] = parts;
+
+  if (!localPart || !domainPart) {
+    return {
+      isValid: false,
+      error: 'عنوان البريد الإلكتروني غير مكتمل',
+      cleanEmail
+    };
+  }
+
+  if (localPart.startsWith('.') || localPart.endsWith('.') || localPart.includes('..')) {
+    return {
+      isValid: false,
+      error: 'عنوان البريد الإلكتروني يحتوي على نقاط غير مسموحة',
+      cleanEmail
+    };
+  }
+
+  if (domainPart.startsWith('.') || domainPart.endsWith('.') || domainPart.includes('..')) {
+    return {
+      isValid: false,
+      error: 'اسم نطاق البريد (Domain) يحتوي على تنسيق غير صحيح',
+      cleanEmail
+    };
+  }
+
+  const domainLabels = domainPart.split('.');
+  if (domainLabels.length < 2) {
+    return {
+      isValid: false,
+      error: 'نطاق البريد الإلكتروني يجب أن يحوي امتداداً صحيحاً (مثل .com أو .edu.iq)',
+      cleanEmail,
+      domain: domainPart
+    };
+  }
+
+  const tld = domainLabels[domainLabels.length - 1];
+
+  if (INVALID_TLDS.has(tld)) {
+    return {
+      isValid: false,
+      error: `امتداد النطاق (.${tld}) غير مسموح به أو غير حقيقي`,
+      cleanEmail,
+      domain: domainPart
+    };
+  }
+
+  if (DISPOSABLE_DOMAINS.has(domainPart)) {
+    return {
+      isValid: false,
+      error: 'عذراً، خدمات البريد الإلكتروني المؤقت غير مسموحة بنظام مُواظِب',
+      cleanEmail,
+      domain: domainPart
+    };
+  }
+
+  for (const label of domainLabels) {
+    if (!label || label.length > 63 || !/^[a-z0-9]+(-[a-z0-9]+)*$/i.test(label)) {
+      return {
+        isValid: false,
+        error: 'نطاق البريد الإلكتروني يتضمن رموزاً أو تنسيقاً غير صالح',
+        cleanEmail,
+        domain: domainPart
+      };
+    }
+  }
+
+  return {
+    isValid: true,
+    cleanEmail,
+    domain: domainPart
+  };
+}

@@ -1,0 +1,132 @@
+import { initializeApp, getApps, getApp } from 'firebase/app';
+import { getAnalytics, isSupported } from 'firebase/analytics';
+import {
+  getAuth,
+  signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  User,
+  signOut
+} from 'firebase/auth';
+import firebaseConfig from '../../firebase-applet-config.json';
+
+export const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+export const auth = getAuth(app);
+
+if (typeof window !== 'undefined') {
+  isSupported().then((supported) => {
+    if (supported) {
+      getAnalytics(app);
+    }
+  }).catch(() => {});
+}
+
+const googleProvider = new GoogleAuthProvider();
+googleProvider.addScope('email');
+googleProvider.addScope('profile');
+
+let isSigningIn = false;
+let cachedAccessToken: string | null = null;
+
+export const isInAppBrowser = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  const ua = window.navigator.userAgent || '';
+  return /Telegram|FBAN|FBAV|Instagram|Line|Twitter|MicroMessenger|WebView/i.test(ua);
+};
+
+export const initAuthListener = (
+  onSuccess?: (user: User, token: string) => void,
+  onFailure?: () => void
+) => {
+  return onAuthStateChanged(auth, (user: User | null) => {
+    if (user && cachedAccessToken) {
+      if (onSuccess) onSuccess(user, cachedAccessToken);
+    } else {
+      if (onFailure) onFailure();
+    }
+  });
+};
+
+export const checkRedirectResult = async (): Promise<{
+  user: User;
+  accessToken: string;
+} | null> => {
+  try {
+    const result = await getRedirectResult(auth);
+    if (result) {
+      const credential = GoogleAuthProvider.credentialFromResult(result);
+      const accessToken = credential?.accessToken || 'google_auth_token';
+      cachedAccessToken = accessToken;
+      return { user: result.user, accessToken };
+    }
+  } catch (error: any) {
+    // Safari / iOS sessionStorage error prevention
+    if (error?.code === 'auth/missing-initial-state' || error?.message?.includes('missing initial state')) {
+      // Silently ignore missing initial state on initial page load in Safari
+      return null;
+    }
+    console.error('Redirect result error:', error);
+  }
+  return null;
+};
+
+export const signInWithGoogleGmail = async (): Promise<{
+  user: User;
+  accessToken: string;
+} | null> => {
+  try {
+    isSigningIn = true;
+    
+    // Always use signInWithPopup for Google Auth for best compatibility with Safari, iOS, and avoiding sessionStorage issues
+    const result = await signInWithPopup(auth, googleProvider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    const accessToken = credential?.accessToken || 'google_auth_token';
+
+    cachedAccessToken = accessToken;
+    return { user: result.user, accessToken };
+  } catch (error: any) {
+    console.error('Google Gmail Sign-In Error:', error);
+    
+    if (error?.code === 'auth/missing-initial-state' || error?.message?.includes('missing initial state')) {
+      throw new Error('تنبيه متصفح Safari: متعذر الوصول إلى الجلسة المؤقتة (sessionStorage). تم اعتماد النافذة المنبثقة المباشرة (Popup) - يرجى المحاولة مرة أخرى.');
+    }
+
+    if (error?.code === 'auth/unauthorized-domain' || error?.message?.includes('unauthorized-domain')) {
+      const currentDomain = typeof window !== 'undefined' ? window.location.hostname : '';
+      const customErr = new Error(`Firebase Error: (auth/unauthorized-domain). نطاق المعاينة [${currentDomain}] غير مدرج في النطاقات المعتمدة لـ Firebase. استخدم الخيار 2 للتسجيل المباشر بالبريد فوراً.`);
+      (customErr as any).code = 'auth/unauthorized-domain';
+      (customErr as any).domain = currentDomain;
+      throw customErr;
+    }
+    if (error?.code === 'auth/popup-blocked' || error?.code === 'auth/popup-closed-by-user') {
+      if (isInAppBrowser()) {
+        throw new Error('تطبيق التليغرام يمنع نوافذ Google المنبثقة لأسباب أمنية. يمكنك نسخ رابط التطبيق وفتحه في متصفح (Safari / Chrome) لدخول Google، أو التسجيل بالبريد أدناه مباشرة.');
+      }
+      throw new Error('تم إغلاق أو حظر نافذة Google. يرجى السماح بالنوافذ المنبثقة في متصفح Safari/Chrome أو استخدام التسجيل بالبريد الإلكتروني المباشر.');
+    }
+    if (error?.code === 'auth/disallowed_useragent' || error?.message?.includes('disallowed_useragent')) {
+      throw new Error('متصفح التليغرام الداخلي غير مدعوم لمباشرة تسجيل Google. افتح التطبيق في متصفح Safari / Chrome أو سجل برقمك/بريدك أدناه.');
+    }
+    if (error?.code === 'auth/access-denied' || error?.message?.includes('access_denied')) {
+      throw new Error('تم إلغاء الوصول من قِبل Google. يرجى استخدام التسجيل المباشر بالبريد الإلكتروني.');
+    }
+
+    throw error;
+  } finally {
+    isSigningIn = false;
+  }
+};
+
+export const triggerGoogleRedirect = async () => {
+  // Fallback function also uses popup for Safari compatibility
+  return signInWithGoogleGmail();
+};
+
+export const getCachedAccessToken = () => cachedAccessToken;
+
+export const logoutGoogle = async () => {
+  await signOut(auth);
+  cachedAccessToken = null;
+};

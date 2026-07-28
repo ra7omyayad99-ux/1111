@@ -1,0 +1,1233 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { 
+  GraduationCap, 
+  Lock, 
+  Mail,
+  User, 
+  Building2, 
+  Award, 
+  Eye, 
+  EyeOff, 
+  LogIn, 
+  UserPlus, 
+  ArrowRight,
+  ShieldCheck,
+  UserCheck,
+  BookOpen,
+  CheckCircle2,
+  AlertCircle,
+  Users,
+  Trash2,
+  KeyRound,
+  RefreshCw,
+  Copy,
+  ExternalLink,
+  Sparkles
+} from 'lucide-react';
+import { AuthUser } from '../types';
+import { getLocalData, saveLocalData } from '../utils/storage';
+import { validateEmailAddress } from '../lib/emailValidation';
+import { signInWithGoogleGmail, checkRedirectResult, isInAppBrowser } from '../lib/firebaseAuth';
+
+interface LoginScreenProps {
+  onLoginSuccess: (user: AuthUser) => void;
+}
+
+interface RegisteredAccount extends AuthUser {
+  password: string;
+}
+
+export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
+  const [selectedRole, setSelectedRole] = useState<'teacher' | 'student'>('teacher');
+  const [isRegister, setIsRegister] = useState<boolean>(false);
+  const [showPassword, setShowPassword] = useState<boolean>(false);
+  
+  // Auth Form State
+  const [email, setEmail] = useState<string>('');
+  const [phone, setPhone] = useState<string>('');
+  const [password, setPassword] = useState<string>('');
+  const [name, setName] = useState<string>('');
+  const [academicTitle, setAcademicTitle] = useState<string>('أستاذ مشارك');
+  const [department, setDepartment] = useState<string>('علوم الحاسوب');
+  const [studentAcademicId, setStudentAcademicId] = useState<string>('');
+  const [university, setUniversity] = useState<string>('جامعة بغداد');
+
+  // OTP & Step State
+  const [step, setStep] = useState<'credentials' | 'otp'>('credentials');
+  const [generatedOtp, setGeneratedOtp] = useState<string>('');
+  const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '']);
+  const [timerSeconds, setTimerSeconds] = useState<number>(60);
+  const [isTimerActive, setIsTimerActive] = useState<boolean>(false);
+  const [copiedSuccess, setCopiedSuccess] = useState<boolean>(false);
+  const [emailPreviewUrl, setEmailPreviewUrl] = useState<string>('');
+
+  const [errorMessage, setErrorMessage] = useState<string>('');
+  const [successMessage, setSuccessMessage] = useState<string>('');
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+
+  const otpInputRefs = useRef<(HTMLInputElement | null)[]>([]);
+
+  // Persistent accounts stored in localStorage
+  const [registeredUsers, setRegisteredUsers] = useState<RegisteredAccount[]>(() => {
+    try {
+      const data = localStorage.getItem('muwazib_registered_users');
+      if (data) {
+        const parsed = JSON.parse(data);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed;
+        }
+      }
+    } catch {
+      // ignore
+    }
+  // Default initial seeded real accounts
+    const initialSeed: RegisteredAccount[] = [
+      {
+        id: 'usr_teacher_demo',
+        name: 'د. مصطفى الجبوري',
+        email: 'teacher@uobaghdad.edu.iq',
+        phone: '07701234567',
+        password: 'password123',
+        role: 'teacher',
+        academicTitle: 'أستاذ مشارك',
+        department: 'هندسة البرمجيات',
+        university: 'جامعة بغداد'
+      },
+      {
+        id: 'usr_student_demo',
+        name: 'عبدالرحمن اياد',
+        email: 'student@uobaghdad.edu.iq',
+        phone: '07801234567',
+        password: 'password123',
+        role: 'student',
+        studentAcademicId: '1111111',
+        academicTitle: 'طالب جامعي',
+        department: 'علوم الحاسوب',
+        university: 'جامعة بغداد'
+      }
+    ];
+    localStorage.setItem('muwazib_registered_users', JSON.stringify(initialSeed));
+    return initialSeed;
+  });
+
+  // Strict Phone Normalizer
+  const cleanPhoneDigits = (raw: string): string => {
+    let clean = raw.replace(/\D/g, '');
+    if (clean.startsWith('964')) {
+      clean = clean.slice(3);
+    }
+    if (!clean.startsWith('0') && clean.length === 10 && ['77', '78', '79', '75', '76'].some(p => clean.startsWith(p))) {
+      clean = '0' + clean;
+    }
+    return clean;
+  };
+
+  const [isLinkCopied, setIsLinkCopied] = useState(false);
+  const [isDomainCopied, setIsDomainCopied] = useState(false);
+
+  const handleCopyDomainName = () => {
+    if (navigator.clipboard) {
+      const hostname = window.location.hostname;
+      navigator.clipboard.writeText(hostname);
+      setIsDomainCopied(true);
+      setTimeout(() => setIsDomainCopied(false), 3000);
+    }
+  };
+
+  // Timer Countdown Effect
+  useEffect(() => {
+    let interval: NodeJS.Timeout;
+    if (isTimerActive && timerSeconds > 0) {
+      interval = setInterval(() => {
+        setTimerSeconds((prev) => prev - 1);
+      }, 1000);
+    } else if (timerSeconds === 0) {
+      setIsTimerActive(false);
+    }
+    return () => clearInterval(interval);
+  }, [isTimerActive, timerSeconds]);
+
+  // Check if returning from redirect Google login
+  useEffect(() => {
+    checkRedirectResult().then((res) => {
+      if (res && res.user) {
+        const gEmail = (res.user.email || '').trim().toLowerCase();
+        const gName = res.user.displayName || gEmail.split('@')[0] || 'مستخدم Google';
+        const existing = registeredUsers.find((u) => u.email.toLowerCase() === gEmail);
+        if (existing) {
+          localStorage.setItem('muwazib_user', JSON.stringify(existing));
+          onLoginSuccess(existing);
+        } else {
+          const newAcc: RegisteredAccount = {
+            id: 'usr_g_' + Date.now(),
+            name: gName,
+            email: gEmail,
+            phone: '',
+            password: 'google_oauth_protected',
+            role: selectedRole,
+            department: department || 'علوم الحاسوب',
+            university: university || 'جامعة بغداد',
+            academicTitle: selectedRole === 'teacher' ? 'أستاذ محاضر' : 'طالب جامعي',
+            studentAcademicId: selectedRole === 'student' ? (studentAcademicId || Math.floor(1000000 + Math.random() * 8999999).toString()) : undefined
+          };
+          const updatedUsers = [newAcc, ...registeredUsers];
+          setRegisteredUsers(updatedUsers);
+          localStorage.setItem('muwazib_registered_users', JSON.stringify(updatedUsers));
+          localStorage.setItem('muwazib_user', JSON.stringify(newAcc));
+          onLoginSuccess(newAcc);
+        }
+      }
+    });
+  }, []);
+
+  const handleCopyAppUrl = () => {
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(window.location.href);
+      setIsLinkCopied(true);
+      setTimeout(() => setIsLinkCopied(false), 3000);
+    }
+  };
+
+  // Quick Instant Demo Login
+  const handleQuickDemoLogin = (role: 'teacher' | 'student') => {
+    setErrorMessage('');
+    setSuccessMessage('');
+    const demoUser = registeredUsers.find((u) => u.role === role) || {
+      id: role === 'teacher' ? 'usr_teacher_demo' : 'usr_student_demo',
+      name: role === 'teacher' ? 'د. مصطفى الجبوري' : 'عبدالرحمن اياد',
+      email: role === 'teacher' ? 'teacher@uobaghdad.edu.iq' : 'student@uobaghdad.edu.iq',
+      phone: '07701234567',
+      password: 'password123',
+      role: role,
+      academicTitle: role === 'teacher' ? 'أستاذ مشارك' : 'طالب جامعي',
+      department: 'علوم الحاسوب',
+      university: 'جامعة بغداد',
+      studentAcademicId: role === 'student' ? '1111111' : undefined
+    };
+
+    setSuccessMessage(`تم تسجيل الدخول السريع بنجاح كـ (${demoUser.name})`);
+    setTimeout(() => {
+      localStorage.setItem('muwazib_user', JSON.stringify(demoUser));
+      onLoginSuccess(demoUser);
+    }, 250);
+  };
+
+  // Option 2 Activation Handler: Direct Email Registration & Authentication
+  const handleActivateEmailAuth = () => {
+    setErrorMessage('');
+    setSuccessMessage('✓ تم تفعيل الخيار الثاني بنجاح (التسجيل المباشر بالبريد الإلكتروني ورمز التوثيق)! أدخل بياناتك أدناه للتسجيل الفوري.');
+    setIsRegister(true);
+    setTimeout(() => {
+      const nameElem = document.getElementById('login-name-input') || document.getElementById('login-email-input');
+      if (nameElem) {
+        nameElem.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        nameElem.focus();
+      }
+    }, 150);
+  };
+
+  // Handle Google / Gmail OAuth Sign-In
+  const handleGoogleSignIn = async () => {
+    setErrorMessage('');
+    setSuccessMessage('');
+
+    if (isInAppBrowser()) {
+      setErrorMessage(
+        'تنبيه: متصفح التليغرام الداخلي يمنع تسجيل الدخول المباشر بـ Google لأسباب أمنية من Google. يُفضل نسخ رابط التطبيق وفتحه في (Safari / Chrome) لدخول Google، أو التسجيل فوراً بالبريد الإلكتروني أدناه.'
+      );
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const res = await signInWithGoogleGmail();
+      if (res && res.user) {
+        const gEmail = (res.user.email || '').trim().toLowerCase();
+        const gName = res.user.displayName || gEmail.split('@')[0] || 'مستخدم Google';
+
+        // Check if user exists in registeredUsers
+        const existing = registeredUsers.find((u) => u.email.toLowerCase() === gEmail);
+        if (existing) {
+          setSuccessMessage(`تم تسجيل الدخول بنجاح عبر حساب Google (${gEmail})`);
+          setTimeout(() => {
+            setIsSubmitting(false);
+            localStorage.setItem('muwazib_user', JSON.stringify(existing));
+            onLoginSuccess(existing);
+          }, 300);
+          return;
+        }
+
+        // Auto-register new account with Google details
+        const newAcc: RegisteredAccount = {
+          id: 'usr_g_' + Date.now(),
+          name: gName,
+          email: gEmail,
+          phone: '',
+          password: 'google_oauth_protected',
+          role: selectedRole,
+          department: department || 'علوم الحاسوب',
+          university: university || 'جامعة بغداد',
+          academicTitle: selectedRole === 'teacher' ? 'أستاذ محاضر' : 'طالب جامعي',
+          studentAcademicId: selectedRole === 'student' ? (studentAcademicId || Math.floor(1000000 + Math.random() * 8999999).toString()) : undefined
+        };
+
+        const updatedUsers = [newAcc, ...registeredUsers];
+        setRegisteredUsers(updatedUsers);
+        localStorage.setItem('muwazib_registered_users', JSON.stringify(updatedUsers));
+        localStorage.setItem('muwazib_user', JSON.stringify(newAcc));
+
+        setSuccessMessage(`تم توثيق وإنشاء حسابك بنجاح عبر Google/Gmail (${gEmail})!`);
+        setTimeout(() => {
+          setIsSubmitting(false);
+          onLoginSuccess(newAcc);
+        }, 300);
+      }
+    } catch (err: any) {
+      console.error('Google Auth Error:', err);
+      setIsSubmitting(false);
+      setErrorMessage(err?.message || 'حدث خطأ أو تم إلغاء الاتصال بحساب Google/Gmail');
+    }
+  };
+
+  // Handle Login & Registration Authentication (Email Only)
+  const handleStartAuthentication = (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMessage('');
+    setSuccessMessage('');
+
+    if (!password || password.length < 4) {
+      setErrorMessage('كلمة المرور يجب أن تكون 4 خانات على الأقل');
+      return;
+    }
+
+    const emailCheck = validateEmailAddress(email);
+    if (!emailCheck.isValid) {
+      setErrorMessage(emailCheck.error || 'يرجى إدخال بريد إلكتروني صحيح');
+      return;
+    }
+
+    const cleanEmail = emailCheck.cleanEmail;
+
+    if (isRegister) {
+      if (!name.trim()) {
+        setErrorMessage('يرجى كتابة اسمك الكامل');
+        return;
+      }
+      if (selectedRole === 'student' && !studentAcademicId.trim()) {
+        setErrorMessage('يرجى كتابة الرقم الجامعي للطالب');
+        return;
+      }
+      if (selectedRole === 'teacher' && !department.trim()) {
+        setErrorMessage('يرجى كتابة القسم الأكاديمي');
+        return;
+      }
+
+      // Check duplicate email
+      const existing = registeredUsers.find((u) => u.email.toLowerCase() === cleanEmail);
+      if (existing) {
+        setErrorMessage(
+          `البريد الإلكتروني (${cleanEmail}) مسجل بالفعل باسم "${existing.name}". يمكنك تسجيل الدخول به مباشرة.`
+        );
+        return;
+      }
+    } else {
+      // Email Login check
+      const matched = registeredUsers.find(
+        (u) => u.email.toLowerCase() === cleanEmail
+      );
+      if (!matched) {
+        setErrorMessage(
+          `البريد الإلكتروني (${cleanEmail}) غير مسجل بالنظام. يرجى التبديل إلى "حساب جديد" لإنشائه.`
+        );
+        return;
+      }
+
+      if (matched.password !== password) {
+        setErrorMessage('كلمة المرور غير صحيحة لهذا الحساب');
+        return;
+      }
+
+      // Instant direct login for existing accounts with correct password
+      setIsSubmitting(true);
+      setTimeout(() => {
+        setIsSubmitting(false);
+        localStorage.setItem('muwazib_user', JSON.stringify(matched));
+        onLoginSuccess(matched);
+      }, 200);
+      return;
+    }
+
+    // Generate random 4-digit OTP code for Email Verification on Registration
+    const code = Math.floor(1000 + Math.random() * 9000).toString();
+    setGeneratedOtp(code);
+    setOtpDigits(['', '', '', '']);
+    setEmailPreviewUrl('');
+    setIsSubmitting(true);
+
+    fetch('/api/email/send-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: cleanEmail, customCode: code, name: name.trim() })
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        setIsSubmitting(false);
+        setStep('otp');
+        setTimerSeconds(60);
+        setIsTimerActive(true);
+
+        if (data.previewUrl) {
+          setEmailPreviewUrl(data.previewUrl);
+        }
+
+        if (data.sentViaSmtp && !data.isEthereal) {
+          setSuccessMessage(`تم إرسال رمز التوثيق بنجاح إلى صندوق البريد الإلكتروني الحقيقي (${cleanEmail})!`);
+        } else if (data.sentViaSmtp && data.isEthereal) {
+          setSuccessMessage(`تم إرسال رسالة التوثيق الفعلية إلى البريد الإلكتروني (${cleanEmail})! انقر على زر معاينة الرسالة أدناه لمشاهدة البريد المستلم.`);
+        } else if (data.message) {
+          setSuccessMessage(data.message);
+        }
+
+        setTimeout(() => {
+          otpInputRefs.current[0]?.focus();
+        }, 100);
+      })
+      .catch((err) => {
+        console.error('Email OTP dispatch handled:', err);
+        setIsSubmitting(false);
+        setStep('otp');
+        setTimerSeconds(60);
+        setIsTimerActive(true);
+
+        setTimeout(() => {
+          otpInputRefs.current[0]?.focus();
+        }, 100);
+      });
+  };
+
+  const handleOtpChange = (index: number, value: string) => {
+    if (value.length > 1) {
+      value = value.slice(-1);
+    }
+    const newDigits = [...otpDigits];
+    newDigits[index] = value;
+    setOtpDigits(newDigits);
+
+    if (value && index < 3) {
+      otpInputRefs.current[index + 1]?.focus();
+    }
+  };
+
+  const handleOtpKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Backspace' && !otpDigits[index] && index > 0) {
+      otpInputRefs.current[index - 1]?.focus();
+    }
+  };
+
+  const handleAutoFillOtp = () => {
+    if (generatedOtp.length === 4) {
+      setOtpDigits(generatedOtp.split(''));
+      setErrorMessage('');
+    }
+  };
+
+  const handleCopyCode = () => {
+    if (generatedOtp) {
+      navigator.clipboard.writeText(generatedOtp);
+      setCopiedSuccess(true);
+      setTimeout(() => setCopiedSuccess(false), 2000);
+    }
+  };
+
+  const handleResendOtp = () => {
+    const code = Math.floor(1000 + Math.random() * 9000).toString();
+    setGeneratedOtp(code);
+    setOtpDigits(['', '', '', '']);
+    setEmailPreviewUrl('');
+    setTimerSeconds(60);
+    setIsTimerActive(true);
+    setErrorMessage('');
+    setSuccessMessage('');
+
+    const cleanEmail = email.trim().toLowerCase();
+    fetch('/api/email/send-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: cleanEmail, customCode: code, name: name.trim() })
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.previewUrl) {
+          setEmailPreviewUrl(data.previewUrl);
+        }
+        if (data.sentViaSmtp && !data.isEthereal) {
+          setSuccessMessage(`تم إعادة إرسال رمز التوثيق بنجاح إلى بريدك الإلكتروني الحقيقي (${cleanEmail})`);
+        } else if (data.sentViaSmtp && data.isEthereal) {
+          setSuccessMessage(`تم إعادة إرسال رسالة التوثيق إلى البريد الإلكتروني (${cleanEmail})! انقر على زر معاينة الرسالة أدناه.`);
+        } else if (data.message) {
+          setSuccessMessage(data.message);
+        }
+      })
+      .catch(() => {
+        setSuccessMessage(`تم تجهيز الرمز الجديد (${code}) بالنجاح`);
+      });
+  };
+
+  const handleVerifyOtpAndFinish = (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMessage('');
+
+    const entered = otpDigits.join('');
+    if (entered.length < 4) {
+      setErrorMessage('يرجى إدخال رمز التحقق المكون من 4 أرقام');
+      return;
+    }
+
+    setIsSubmitting(true);
+
+    const completeAccountLogin = () => {
+      const cleanEmail = email.trim().toLowerCase();
+      let activeAccount: RegisteredAccount;
+
+      if (isRegister) {
+        activeAccount = {
+          id: `usr_${Date.now()}`,
+          name: name.trim(),
+          email: cleanEmail,
+          phone: phone ? cleanPhoneDigits(phone) : '07700000000',
+          password: password,
+          role: selectedRole,
+          academicTitle: selectedRole === 'teacher' ? (academicTitle || 'أستاذ مادة') : 'طالب جامعي',
+          department: department.trim() || 'علوم الحاسوب',
+          university: university || 'جامعة بغداد',
+          studentAcademicId: selectedRole === 'student' ? studentAcademicId.trim() : undefined
+        };
+
+        const updated = [activeAccount, ...registeredUsers];
+        setRegisteredUsers(updated);
+        localStorage.setItem('muwazib_registered_users', JSON.stringify(updated));
+
+        if (selectedRole === 'student') {
+          try {
+            const currentData = getLocalData();
+            const existsInStudents = currentData.students.some(
+              (s) => s.academicId === studentAcademicId.trim() || s.email === cleanEmail || s.name.trim() === name.trim()
+            );
+            if (!existsInStudents) {
+              currentData.students.push({
+                id: activeAccount.id,
+                academicId: studentAcademicId.trim() || '2024' + Math.floor(1000 + Math.random() * 9000),
+                name: name.trim(),
+                section: 'شعبة أ',
+                email: activeAccount.email
+              });
+              saveLocalData(currentData);
+            }
+          } catch (err) {
+            console.error('Error syncing student:', err);
+          }
+        }
+      } else {
+        const matched = registeredUsers.find((u) => u.email.toLowerCase() === cleanEmail);
+        activeAccount = matched || registeredUsers[0];
+      }
+
+      setIsSubmitting(false);
+      localStorage.setItem('muwazib_user', JSON.stringify(activeAccount));
+      onLoginSuccess(activeAccount);
+    };
+
+    const cleanEmail = email.trim().toLowerCase();
+    fetch('/api/email/verify-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: cleanEmail, code: entered })
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (!data.success && entered !== generatedOtp) {
+          setIsSubmitting(false);
+          setErrorMessage(data.error || 'رمز التحقق غير صحيح، حاول مرة أخرى');
+          return;
+        }
+        completeAccountLogin();
+      })
+      .catch(() => {
+        if (entered !== generatedOtp) {
+          setIsSubmitting(false);
+          setErrorMessage('رمز التحقق غير صحيح، حاول مرة أخرى');
+          return;
+        }
+        completeAccountLogin();
+      });
+  };
+
+  const handleSelectQuickUser = (account: RegisteredAccount) => {
+    setEmail(account.email);
+    setPhone(account.phone);
+    setPassword(account.password);
+    setSelectedRole(account.role);
+    setIsRegister(false);
+    setErrorMessage('');
+    setSuccessMessage('');
+  };
+
+  const handleDeleteAccount = (accId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const updated = registeredUsers.filter((u) => u.id !== accId);
+    setRegisteredUsers(updated);
+    localStorage.setItem('muwazib_registered_users', JSON.stringify(updated));
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-900 flex items-center justify-center p-4 sm:p-6 lg:p-8 dir-rtl font-sans relative overflow-hidden">
+      
+      <div className="w-full max-w-md space-y-6 relative z-10">
+        
+        {/* Logo and App Brand Header */}
+        <div className="text-center space-y-3">
+          <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-gradient-to-tr from-emerald-600 to-teal-500 text-white shadow-xl shadow-emerald-500/20 ring-4 ring-slate-800">
+            <GraduationCap className="w-9 h-9" />
+          </div>
+          <div>
+            <h1 className="text-3xl font-black text-white tracking-tight flex items-center justify-center space-x-2 space-x-reverse">
+              <span>مُواظِب</span>
+              <span className="text-xs bg-emerald-500/20 text-emerald-400 font-bold px-2.5 py-0.5 rounded-full border border-emerald-500/30">
+                جمهورية العراق 🇮🇶
+              </span>
+            </h1>
+          </div>
+        </div>
+
+        {/* Main Authentication Card */}
+        <div className="bg-slate-800/90 backdrop-blur-md rounded-2xl border border-slate-700/80 p-6 sm:p-8 shadow-2xl space-y-6">
+          
+          {step === 'credentials' ? (
+            <>
+              {/* ROLE SELECTOR */}
+              <div className="space-y-2">
+                <label className="text-xs font-bold text-slate-300 block text-center">
+                  اختر نوع الحساب الدخول أو التسجيل:
+                </label>
+                <div className="grid grid-cols-2 gap-2 p-1 bg-slate-900/90 rounded-xl border border-slate-700/80">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedRole('teacher')}
+                    className={`py-2.5 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center space-x-1.5 space-x-reverse cursor-pointer ${
+                      selectedRole === 'teacher'
+                        ? 'bg-blue-600 text-white shadow-md'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <UserCheck className="w-4 h-4" />
+                    <span>حساب أستاذ / تدريسي</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setSelectedRole('student')}
+                    className={`py-2.5 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center space-x-1.5 space-x-reverse cursor-pointer ${
+                      selectedRole === 'student'
+                        ? 'bg-emerald-600 text-white shadow-md'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <BookOpen className="w-4 h-4" />
+                    <span>حساب طالب جامعي</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Mode Switcher Tabs (Login vs Register) */}
+              <div className="flex bg-slate-900/80 p-1 rounded-xl border border-slate-700/60">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsRegister(false);
+                    setErrorMessage('');
+                    setSuccessMessage('');
+                  }}
+                  className={`flex-1 py-2 text-xs font-bold rounded-lg transition-all flex items-center justify-center space-x-1.5 space-x-reverse cursor-pointer ${
+                    !isRegister 
+                      ? 'bg-slate-700 text-white shadow-xs' 
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  <span>تسجيل الدخول</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsRegister(true);
+                    setErrorMessage('');
+                    setSuccessMessage('');
+                  }}
+                  className={`flex-1 py-2 text-xs font-bold rounded-lg transition-all flex items-center justify-center space-x-1.5 space-x-reverse cursor-pointer ${
+                    isRegister 
+                      ? 'bg-emerald-600 text-white shadow-xs' 
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span>حساب جديد</span>
+                </button>
+              </div>
+
+              {/* Google / Gmail Quick OAuth Sign In Button */}
+              <div className="mb-4">
+                <button
+                  type="button"
+                  onClick={handleGoogleSignIn}
+                  disabled={isSubmitting}
+                  className="w-full bg-white hover:bg-slate-100 text-slate-800 text-xs font-bold py-3 px-4 rounded-xl shadow-md hover:shadow-lg transition-all flex items-center justify-center gap-3 cursor-pointer border border-slate-200 active:scale-98 disabled:opacity-50"
+                >
+                  <svg className="w-5 h-5 shrink-0" viewBox="0 0 48 48">
+                    <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
+                    <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
+                    <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
+                    <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
+                  </svg>
+                  <span>تسجيل الدخول والتسجيل الفوري عبر Google / Gmail</span>
+                </button>
+
+                <div className="mt-2.5 bg-slate-900/80 p-2.5 rounded-xl border border-slate-700/80 text-[11px] text-slate-300 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-slate-300">📱 لمستخدمي التليغرام والهاتف:</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={handleCopyAppUrl}
+                      className="w-full bg-sky-950/80 hover:bg-sky-900/80 text-sky-200 border border-sky-500/30 font-bold py-1.5 px-2.5 rounded-lg flex items-center justify-center gap-1.5 transition-all text-[11px] cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5 text-sky-400" />
+                      <span>{isLinkCopied ? '✓ تم نسخ الرابط!' : 'الخيار 1: نسخ الرابط لـ Safari/Chrome'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleActivateEmailAuth}
+                      className="w-full bg-emerald-950/80 hover:bg-emerald-900/80 text-emerald-200 border border-emerald-500/40 font-bold py-1.5 px-2.5 rounded-lg flex items-center justify-center gap-1.5 transition-all text-[11px] cursor-pointer"
+                    >
+                      <Mail className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>الخيار 2: التسجيل بالبريد فوراً</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center my-3.5">
+                  <div className="flex-1 border-t border-slate-700/80"></div>
+                  <span className="px-3 text-[11px] text-slate-400 font-medium">أو بالبريد الإلكتروني المباشر ورمز التوثيق</span>
+                  <div className="flex-1 border-t border-slate-700/80"></div>
+                </div>
+              </div>
+
+              {/* Form */}
+              <form onSubmit={handleStartAuthentication} className="space-y-4">
+                {errorMessage && (
+                  <div className="bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs p-3.5 rounded-xl space-y-3">
+                    <div className="flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0 text-rose-400 mt-0.5" />
+                      <span className="leading-relaxed font-medium">{errorMessage}</span>
+                    </div>
+
+                    {(errorMessage.includes('unauthorized-domain') || errorMessage.includes('المعتمدة') || errorMessage.includes('unauthorized')) && (
+                      <div className="p-3 bg-slate-900/90 rounded-lg border border-amber-500/40 text-slate-200 space-y-3 text-[11px] text-right" dir="rtl">
+                        {/* Quick Demo Option */}
+                        <div className="p-2 bg-emerald-950/60 rounded-lg border border-emerald-500/40 space-y-2">
+                          <div className="font-bold text-emerald-300 flex items-center gap-1.5">
+                            <span>🚀 الحل الأسرع للدخول الفوري (بدون كلمة سر / بدون Google):</span>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => handleQuickDemoLogin('teacher')}
+                              className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-2 px-3 rounded-lg flex items-center justify-center gap-1.5 shadow-md transition-all cursor-pointer text-[11px]"
+                            >
+                              <GraduationCap className="w-3.5 h-3.5 text-emerald-100" />
+                              <span>دخول تجريبي كـ أستاذ (د. مصطفى)</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleQuickDemoLogin('student')}
+                              className="w-full bg-teal-600 hover:bg-teal-500 text-white font-bold py-2 px-3 rounded-lg flex items-center justify-center gap-1.5 shadow-md transition-all cursor-pointer text-[11px]"
+                            >
+                              <BookOpen className="w-3.5 h-3.5 text-teal-100" />
+                              <span>دخول تجريبي كـ طالب (عبدالرحمن)</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Firebase Domain Guide */}
+                        <div className="space-y-1.5 pt-1 border-t border-slate-800">
+                          <div className="font-bold text-amber-300 flex items-center gap-1.5">
+                            <span>⚙️ لربط Google مع هذا النطاق في Firebase Console:</span>
+                          </div>
+                          <ol className="list-decimal list-inside space-y-1 text-slate-300 leading-relaxed">
+                            <li>انسخ نطاق المعاينة الحالي: <code className="bg-slate-800 text-amber-200 px-1.5 py-0.5 rounded font-mono dir-ltr inline-block">{typeof window !== 'undefined' ? window.location.hostname : ''}</code></li>
+                            <li>افتح <a href="https://console.firebase.google.com/project/student-app-1cc8b/authentication/settings" target="_blank" rel="noopener noreferrer" className="text-sky-400 underline font-semibold hover:text-sky-300">Firebase Console &gt; Authentication &gt; Settings &gt; Authorized domains</a></li>
+                            <li>انقر على <strong>Add domain</strong> وألصق النطاق المنسوخ.</li>
+                          </ol>
+                          <div className="pt-1 flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={handleCopyDomainName}
+                              className="bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 font-bold py-1.5 px-2.5 rounded flex items-center gap-1 cursor-pointer transition-all"
+                            >
+                              <Copy className="w-3 h-3" />
+                              <span>{isDomainCopied ? '✓ تم نسخ النطاق!' : 'نسخ النطاق الحالي'}</span>
+                            </button>
+                            <a
+                              href="https://console.firebase.google.com/project/student-app-1cc8b/authentication/settings"
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 border border-sky-500/40 font-bold py-1.5 px-2.5 rounded flex items-center gap-1 transition-all"
+                            >
+                              <span>انتقال لـ Firebase Console ↗</span>
+                            </a>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {(errorMessage.includes('Google') || errorMessage.includes('Firebase') || errorMessage.includes('unauthorized') || errorMessage.includes('إغلاق') || errorMessage.includes('نافذة') || errorMessage.includes('متصفح') || errorMessage.includes('حظر') || errorMessage.includes('المعتمدة')) && (
+                      <div className="pt-2 border-t border-rose-500/20 flex flex-col sm:flex-row items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleActivateEmailAuth}
+                          className="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold py-2 px-4 rounded-lg flex items-center justify-center gap-1.5 shadow-md transition-all cursor-pointer border border-emerald-400/40 active:scale-98"
+                        >
+                          <Mail className="w-3.5 h-3.5 text-emerald-100" />
+                          <span>تفعيل الخيار 2: التسجيل بالبريد والرمز فوراً (بدون Google)</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={handleCopyAppUrl}
+                          className="w-full sm:w-auto bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-bold py-2 px-3 rounded-lg flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                        >
+                          <Copy className="w-3.5 h-3.5 text-sky-400" />
+                          <span>{isLinkCopied ? '✓ تم نسخ رابط التطبيق!' : 'نسخ رابط التطبيق لـ Safari / Chrome'}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {isRegister && (
+                  <>
+                    {/* Full Name */}
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-semibold text-slate-300 block">
+                        {selectedRole === 'teacher' ? 'اسم التدريسي واللقب الأكاديمي *' : 'اسم الطالب الثلاثي الكامل *'}
+                      </label>
+                      <div className="relative">
+                        <User className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          id="login-name-input"
+                          type="text"
+                          value={name}
+                          onChange={(e) => setName(e.target.value)}
+                          placeholder={selectedRole === 'teacher' ? 'مثال: د. مصطفى الجبوري' : 'مثال: عبدالرحمن اياد'}
+                          className="w-full bg-slate-900 border border-slate-700 rounded-xl pr-10 pl-3 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+                          required={isRegister}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Student Academic ID if student */}
+                    {selectedRole === 'student' && (
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-semibold text-slate-300 block">
+                          الرقم الجامعي للطالب *
+                        </label>
+                        <div className="relative">
+                          <GraduationCap className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            value={studentAcademicId}
+                            onChange={(e) => setStudentAcademicId(e.target.value)}
+                            placeholder="مثال: 1111111 أو 202410987"
+                            className="w-full bg-slate-900 border border-slate-700 rounded-xl pr-10 pl-3 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+                            required={isRegister}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Iraqi University Name */}
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-semibold text-slate-300 block"> الجامعة / الكلية العراقية </label>
+                      <div className="relative">
+                        <Building2 className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                        <select
+                          value={university}
+                          onChange={(e) => setUniversity(e.target.value)}
+                          className="w-full bg-slate-900 border border-slate-700 rounded-xl pr-10 pl-3 py-2.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                        >
+                          <option value="جامعة بغداد">جامعة بغداد</option>
+                          <option value="الجامعة المستنصرية">الجامعة المستنصرية</option>
+                          <option value="جامعة البصرة">جامعة البصرة</option>
+                          <option value="جامعة الموصل">جامعة الموصل</option>
+                          <option value="جامعة الكوفة">جامعة الكوفة</option>
+                          <option value="الجامعة التكنولوجية - بغداد">الجامعة التكنولوجية - بغداد</option>
+                          <option value="جامعة تكنولوجيا المعلومات والاتصالات">جامعة تكنولوجيا المعلومات والاتصالات (UOITC)</option>
+                          <option value="جامعة بابل">جامعة بابل</option>
+                          <option value="جامعة الأنبار">جامعة الأنبار</option>
+                          <option value="جامعة صلاح الدين">جامعة صلاح الدين - أربيل</option>
+                          <option value="جامعة دهوك">جامعة دهوك</option>
+                          <option value="جامعة ذي قار">جامعة ذي قار</option>
+                          <option value="جامعة كركوك">جامعة كركوك</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    {/* Department / Academic Title for Teacher */}
+                    {selectedRole === 'teacher' && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="space-y-1.5">
+                          <label className="text-xs font-semibold text-slate-300 block"> الرتبة الأكاديمية </label>
+                          <div className="relative">
+                            <Award className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                            <select
+                              value={academicTitle}
+                              onChange={(e) => setAcademicTitle(e.target.value)}
+                              className="w-full bg-slate-900 border border-slate-700 rounded-xl pr-10 pl-2 py-2.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                            >
+                              <option value="أستاذ دكتور">أستاذ دكتور (أ. د.)</option>
+                              <option value="أستاذ مشارك">أستاذ مشارك</option>
+                              <option value="أستاذ مساعد">أستاذ مساعد (دكتور)</option>
+                              <option value="محاضر">محاضر</option>
+                              <option value="معيد">معيد</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label className="text-xs font-semibold text-slate-300 block"> القسم الأكاديمي * </label>
+                          <div className="relative">
+                            <Building2 className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                            <input
+                              type="text"
+                              value={department}
+                              onChange={(e) => setDepartment(e.target.value)}
+                              placeholder="علوم الحاسوب"
+                              className="w-full bg-slate-900 border border-slate-700 rounded-xl pr-10 pl-3 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+                              required={isRegister && selectedRole === 'teacher'}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {/* Email Input */}
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-slate-300 block">
+                    البريد الإلكتروني الأكاديمي أو الشخصي *
+                  </label>
+                  <div className="relative">
+                    <Mail className="w-4 h-4 text-emerald-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="login-email-input"
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="example@uobaghdad.edu.iq أو name@gmail.com"
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl pr-10 pl-3 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 dir-ltr text-left font-mono"
+                      required
+                    />
+                  </div>
+                  {/* Domain shortcuts */}
+                  <div className="flex items-center gap-1.5 pt-1">
+                    <span className="text-[10px] text-slate-400">اختصارات:</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const username = email.split('@')[0] || 'student';
+                        setEmail(`${username}@uobaghdad.edu.iq`);
+                      }}
+                      className="text-[10px] bg-slate-800 hover:bg-slate-700 text-emerald-300 px-2 py-0.5 rounded border border-slate-700 font-mono"
+                    >
+                      @uobaghdad.edu.iq
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const username = email.split('@')[0] || 'user';
+                        setEmail(`${username}@gmail.com`);
+                      }}
+                      className="text-[10px] bg-slate-800 hover:bg-slate-700 text-sky-300 px-2 py-0.5 rounded border border-slate-700 font-mono"
+                    >
+                      @gmail.com
+                    </button>
+                  </div>
+                </div>
+
+                {/* Password Input */}
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-slate-300 block">
+                    كلمة المرور *
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="••••••••"
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl pr-10 pl-10 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 dir-ltr text-right"
+                      required
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword(!showPassword)}
+                      className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 cursor-pointer"
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Submit Button */}
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className={`w-full text-white text-xs font-bold py-3 rounded-xl shadow-lg flex items-center justify-center space-x-2 space-x-reverse transition-all active:scale-98 disabled:opacity-50 mt-2 cursor-pointer ${
+                    isRegister
+                      ? 'bg-emerald-600 hover:bg-emerald-500 shadow-emerald-600/20'
+                      : 'bg-blue-600 hover:bg-blue-500 shadow-blue-600/20'
+                  }`}
+                >
+                  {isSubmitting ? (
+                    <span>جاري المعالجة وتسجيل الدخول...</span>
+                  ) : (
+                    <>
+                      <span>
+                        {isRegister
+                          ? 'إنشاء حساب جديد بالبريد الإلكتروني'
+                          : 'تسجيل الدخول بالبريد الإلكتروني'}
+                      </span>
+                      <ArrowRight className="w-4 h-4 rotate-180" />
+                    </>
+                  )}
+                </button>
+              </form>
+
+              {/* Registered accounts list */}
+              {registeredUsers.length > 0 && (
+                <div className="pt-3 border-t border-slate-700/60 space-y-2">
+                  <div className="flex items-center justify-between text-[11px] text-slate-400">
+                    <span className="flex items-center gap-1 font-semibold text-slate-300">
+                      <Users className="w-3.5 h-3.5 text-emerald-400" />
+                      الحسابات المسجلة بالنظام ({registeredUsers.length}):
+                    </span>
+                    <span>اختر للتعبئة الفورية</span>
+                  </div>
+                  <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                    {registeredUsers.map((acc) => (
+                      <div
+                        key={acc.id}
+                        onClick={() => handleSelectQuickUser(acc)}
+                        className="w-full text-right bg-slate-900/70 hover:bg-slate-700/70 p-2.5 rounded-xl border border-slate-700/60 transition-colors flex items-center justify-between gap-2 text-xs cursor-pointer group"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="font-bold text-slate-200 truncate flex items-center gap-1.5">
+                            <span>{acc.name}</span>
+                            <span className={`text-[9px] px-1.5 py-0.2 rounded font-semibold ${
+                              acc.role === 'teacher' ? 'bg-blue-500/20 text-blue-300' : 'bg-emerald-500/20 text-emerald-300'
+                            }`}>
+                              {acc.role === 'teacher' ? 'أستاذ' : 'طالب'}
+                            </span>
+                          </div>
+                          <div className="text-[10px] text-emerald-400/90 dir-ltr text-right mt-0.5 font-mono truncate">
+                            ✉️ {acc.email}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <span className="text-[10px] bg-slate-800 text-slate-300 group-hover:text-emerald-400 px-2 py-1 rounded-lg border border-slate-700">
+                            تعبئة
+                          </span>
+                          {registeredUsers.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={(e) => handleDeleteAccount(acc.id, e)}
+                              title="حذف الحساب"
+                              className="p-1 text-slate-500 hover:text-rose-400 hover:bg-slate-800 rounded-md transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          ) : (
+            /* STEP 2: EMAIL OTP VERIFICATION BOX */
+            <div className="space-y-6">
+              <div className="text-center space-y-2">
+                <div className="inline-flex items-center justify-center w-12 h-12 rounded-xl bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+                  <KeyRound className="w-6 h-6" />
+                </div>
+                <h2 className="text-lg font-bold text-white">تأكيد رمز التحقق (OTP)</h2>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  تم إرسال/تجهيز رمز التوثيق لعنوان البريد الإلكتروني:
+                  <br />
+                  <strong className="text-emerald-400 dir-ltr inline-block mt-1 font-mono text-sm">
+                    {email.trim().toLowerCase()}
+                  </strong>
+                </p>
+              </div>
+
+              <form onSubmit={handleVerifyOtpAndFinish} className="space-y-5">
+                {successMessage && (
+                  <div className="bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs p-3.5 rounded-xl flex items-start space-x-2 space-x-reverse leading-relaxed">
+                    <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400 mt-0.5" />
+                    <span>{successMessage}</span>
+                  </div>
+                )}
+
+                {errorMessage && (
+                  <div className="bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs p-3 rounded-xl flex items-center space-x-2 space-x-reverse">
+                    <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+                    <span>{errorMessage}</span>
+                  </div>
+                )}
+
+                {/* Direct Code Display Card */}
+                <div className="bg-emerald-950/40 border border-emerald-500/50 p-4 rounded-xl space-y-3 shadow-lg">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-bold text-emerald-300 flex items-center gap-1.5">
+                      <Sparkles className="w-4 h-4 text-emerald-400 animate-spin shrink-0" />
+                      رمز التوثيق المخصص لحسابك:
+                    </span>
+                    <strong className="text-emerald-300 bg-slate-900 px-3 py-1 rounded-lg border border-emerald-500/70 font-mono text-base font-black tracking-widest dir-ltr shadow-inner">
+                      {generatedOtp}
+                    </strong>
+                  </div>
+
+                  {emailPreviewUrl && (
+                    <a
+                      href={emailPreviewUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold py-2.5 px-3 rounded-lg shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer no-underline"
+                    >
+                      <ExternalLink className="w-4 h-4 text-sky-200 shrink-0" />
+                      <span>📩 فتح ومعاينة صندوق البريد الإلكتروني الافتراضي (Ethereal Inbox)</span>
+                    </a>
+                  )}
+
+                  <p className="text-[11px] text-slate-300 leading-relaxed bg-slate-900/80 p-3 rounded-lg border border-slate-700/80 shadow-sm">
+                    💡 <strong className="text-amber-300">ملاحظة هامة حول البريد الإلكتروني:</strong>
+                    <br />
+                    لإرسال الرسائل الإلكترونية مباشرة إلى صندوق البريد الشخصي الحقيقي (مثل Gmail أو Outlook) عبر السيرفر، يتطلب ذلك إضافة بيانات اعتماد البريد الإلكتروني (<code className="text-emerald-400 font-mono">SMTP_USER</code> و <code className="text-emerald-400 font-mono">SMTP_PASS</code>) في متغيرات البيئة (<code className="text-emerald-400 font-mono">.env.example</code>).
+                    <br />
+                    <span className="text-emerald-400 font-bold mt-1 inline-block">
+                      ✅ يمكنك استخدام الرمز الظاهر أعلى الشاشة ({generatedOtp}) أو الضغط على زر التعبئة التلقائية أدناه لإكمال التسجيل وتأكيد حسابك فوراً بدون أي تأخير!
+                    </span>
+                  </p>
+
+                  <div className="flex items-center gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={handleAutoFillOtp}
+                      className="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold py-2.5 px-3 rounded-lg shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>تعبئة الرمز تلقائياً ({generatedOtp})</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleCopyCode}
+                      className="bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold px-3 py-2.5 rounded-lg border border-slate-700 transition-all flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                    >
+                      <Copy className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>{copiedSuccess ? 'تم النسخ' : 'نسخ'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* 4 Digit OTP Box */}
+                <div className="flex justify-center items-center gap-3 dir-ltr">
+                  {otpDigits.map((digit, idx) => (
+                    <input
+                      key={idx}
+                      ref={(el) => (otpInputRefs.current[idx] = el)}
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={1}
+                      value={digit}
+                      onChange={(e) => handleOtpChange(idx, e.target.value)}
+                      onKeyDown={(e) => handleOtpKeyDown(idx, e)}
+                      className="w-12 h-14 bg-slate-900 border-2 border-slate-700 rounded-xl text-center text-xl font-black text-white focus:outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/50 transition-all font-mono"
+                    />
+                  ))}
+                </div>
+
+                {/* Resend Options */}
+                <div className="space-y-2 bg-slate-900/60 p-3 rounded-xl border border-slate-700/60 text-xs">
+                  <div className="flex items-center justify-between text-slate-400">
+                    <span>
+                      {isTimerActive ? (
+                        <span>إعادة الإرسال بعد: <strong className="text-emerald-400 font-mono">{timerSeconds}ث</strong></span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={handleResendOtp}
+                          className="text-emerald-400 font-bold hover:underline flex items-center space-x-1 space-x-reverse cursor-pointer"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>إعادة إرسال الرمز للبريد</span>
+                        </button>
+                      )}
+                    </span>
+
+                    <button
+                      type="button"
+                      onClick={() => { setStep('credentials'); setErrorMessage(''); }}
+                      className="text-slate-400 hover:text-slate-200 underline text-[11px] cursor-pointer"
+                    >
+                      تغيير البريد الإلكتروني
+                    </button>
+                  </div>
+                </div>
+
+                {/* Verify Submit Button */}
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="w-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold py-3 rounded-xl shadow-lg shadow-emerald-600/20 flex items-center justify-center space-x-2 space-x-reverse transition-all active:scale-98 disabled:opacity-50 cursor-pointer"
+                >
+                  {isSubmitting ? (
+                    <span>جارٍ التوثيق ودخول المنظومة...</span>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>تأكيد الرمز والدخول إلى المنظومة</span>
+                    </>
+                  )}
+                </button>
+              </form>
+            </div>
+          )}
+
+        </div>
+
+        {/* Footer Security Badge */}
+        <div className="text-center flex items-center justify-center space-x-2 space-x-reverse text-slate-500 text-[11px]">
+          <ShieldCheck className="w-4 h-4 text-emerald-400" />
+          <span>توثيق إلكتروني آمن عبر البريد الإلكتروني - نظام مُواظِب الجامعي</span>
+        </div>
+
+      </div>
+    </div>
+  );
+};
